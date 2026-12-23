@@ -18,6 +18,8 @@ class Settings:
     embed_prefixes: bool = field(
         default_factory=lambda: _env("RAG_EMBED_PREFIXES", "1").lower() in ("1", "true", "yes")
     )
+    # vector, bm25 or hybrid (reciprocal rank fusion of the two); see the README results.
+    retrieval: str = field(default_factory=lambda: _env("RAG_RETRIEVAL", "hybrid"))
     chunk_size: int = 800
     chunk_overlap: int = 80
     top_k: int = 6

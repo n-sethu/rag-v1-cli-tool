@@ -5,6 +5,7 @@ from langchain_core.language_models import FakeListLLM
 from conftest import write_pdf
 from rag_v1.ingest import ingest_file
 from rag_v1.query import answer
+from rag_v1.retrieval import build_retriever
 
 
 def test_answer_returns_text_and_page_citations(tmp_path: Path, db, settings):
@@ -12,7 +13,7 @@ def test_answer_returns_text_and_page_citations(tmp_path: Path, db, settings):
     ingest_file(db, pdf, settings)
 
     llm = FakeListLLM(responses=["forty-two"])
-    result = answer(db, llm, "what is on the page?", k=2)
+    result = answer(build_retriever("hybrid", db), llm, "what is on the page?", k=2)
 
     assert result.text == "forty-two"
     assert {(c.source, c.page) for c in result.citations} == {

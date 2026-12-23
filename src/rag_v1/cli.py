@@ -51,12 +51,14 @@ def cmd_query(args: argparse.Namespace, settings: Settings) -> int:
     from rag_v1.ingest import open_db
     from rag_v1.models import get_embeddings, get_llm
     from rag_v1.query import answer
+    from rag_v1.retrieval import build_retriever
 
     db = open_db(settings, get_embeddings(settings))
-    result = answer(db, get_llm(settings), args.question, k=args.k or settings.top_k)
+    retriever = build_retriever(args.retrieval or settings.retrieval, db)
+    result = answer(retriever, get_llm(settings), args.question, k=args.k or settings.top_k)
     print(f"Response: {result.text}\n\nSources:")
     for c in result.citations:
-        print(f"  {c.source}, page {c.page}  (distance {c.score:.3f})")
+        print(f"  {c.rank}. {c.source}, page {c.page}")
     return 0
 
 
@@ -73,6 +75,9 @@ def main(argv: list[str] | None = None) -> int:
     p_query = sub.add_parser("query", help="Ask a question.")
     p_query.add_argument("question")
     p_query.add_argument("-k", type=int, default=None, help="Chunks to retrieve")
+    p_query.add_argument(
+        "--retrieval", choices=["vector", "bm25", "hybrid"], default=None, help="Default: hybrid"
+    )
 
     args = parser.parse_args(argv)
     logging.basicConfig(

@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 
-from langchain_chroma import Chroma
 from langchain_core.language_models import BaseLLM
+
+from rag_v1.retrieval import Retriever
 
 PROMPT_TEMPLATE = """Answer the question based only on the following context:
 
@@ -20,7 +21,7 @@ class Citation:
     source: str
     page: int  # 1-based, for display
     chunk_id: str
-    score: float
+    rank: int
 
 
 @dataclass
@@ -29,21 +30,17 @@ class Answer:
     citations: list[Citation]
 
 
-def retrieve(db: Chroma, question: str, k: int) -> list[tuple]:
-    return db.similarity_search_with_score(question, k=k)
-
-
-def answer(db: Chroma, llm: BaseLLM, question: str, k: int = 6) -> Answer:
-    results = retrieve(db, question, k)
-    context = "\n\n---\n\n".join(doc.page_content for doc, _ in results)
+def answer(retriever: Retriever, llm: BaseLLM, question: str, k: int = 6) -> Answer:
+    docs = retriever.search(question, k)
+    context = "\n\n---\n\n".join(doc.page_content for doc in docs)
     text = llm.invoke(PROMPT_TEMPLATE.format(context=context, question=question))
     citations = [
         Citation(
             source=doc.metadata.get("source", "?"),
             page=int(doc.metadata.get("page", 0)) + 1,
             chunk_id=doc.metadata.get("id", ""),
-            score=float(score),
+            rank=rank,
         )
-        for doc, score in results
+        for rank, doc in enumerate(docs, start=1)
     ]
     return Answer(text=text, citations=citations)

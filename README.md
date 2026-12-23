@@ -40,7 +40,8 @@ extractor can read is reported as `failed` and the command exits non-zero.
 
 Settings come from environment variables: `RAG_DATA_PATH` (default `pdf_data`),
 `RAG_CHROMA_PATH` (`chroma`), `RAG_EMBED_MODEL` (`nomic-embed-text`) and
-`RAG_LLM_MODEL` (`mistral`) and `RAG_EMBED_PREFIXES` (`1`: add nomic's
+`RAG_LLM_MODEL` (`mistral`), `RAG_RETRIEVAL` (`hybrid`; or `vector`, `bm25`) and
+`RAG_EMBED_PREFIXES` (`1`: add nomic's
 `search_document:` / `search_query:` prefixes). The database records the embedding
 settings it was built with and refuses to open under different ones, since mixed vectors
 fail silently; rebuild with `rag ingest --reset --all`. Add `-v` for per-file loader logs.
@@ -53,7 +54,8 @@ fail silently; rebuild with `rag ingest --reset --all`. Add `-v` for per-file lo
 | Chunking | 800-character recursive splits with 80 characters of overlap |
 | Chunk IDs | hash of source, page, position and text; each chunk stores the file's SHA-256 |
 | Storage | Chroma, persisted to `chroma/` |
-| Answering | top 6 chunks by vector distance, passed to the LLM with a context-only prompt |
+| Retrieval | hybrid: vector search and BM25, merged by reciprocal rank fusion (top 50 of each) |
+| Answering | top 6 chunks, passed to the LLM with a context-only prompt |
 
 Code is in [src/rag_v1/](src/rag_v1/). Models are passed in as arguments, so the tests
 run with fake embeddings and a fake LLM and do not need Ollama.
@@ -116,13 +118,28 @@ company-clustered bootstrap 95% interval; reproduce any row with
 | Change | Recall@5, all filings (held-out) | Right filing in top 5 (held-out) | Recall@5, within filing (held-out) | Added p95 latency | Decision |
 | --- | --: | --: | --: | --: | --- |
 | Baseline | 0.051 | 0.089 | 0.380 | – | – |
-| `prefixes`: nomic task prefixes | 0.076 (+0.025, 0.00 to +0.05) | 0.139 (+0.05, +0.01 to +0.09) | 0.392 (+0.01, −0.07 to +0.11) | 0 ms | Kept (default) |
+| `prefixes`: nomic task prefixes | 0.076 (+0.025, 0.00 to +0.05) | 0.139 (+0.05, +0.01 to +0.09) | 0.392 (+0.01, −0.07 to +0.11) | 0 ms | Kept |
+| `bm25`: BM25 keyword search instead of vectors | 0.127 (+0.05, −0.02 to +0.11) | 0.468 (+0.33, +0.21 to +0.45) | 0.342 (−0.05, −0.24 to +0.11) | ~0 ms | Dropped (worse on tune) |
+| `hybrid`: vectors + BM25, reciprocal rank fusion | 0.127 (+0.05, 0.00 to +0.11) | 0.329 (+0.19, +0.08 to +0.32) | 0.468 (+0.08, −0.04 to +0.19) | +1 ms | Kept (default) |
 
 **Prefixes.** nomic-embed-text was trained to expect `search_query:` and
 `search_document:`, and neither the original code nor LangChain's Ollama wrapper adds
 them. Adding them helps a little on both splits when searching all filings (tune recall@5
 0.028 → 0.070) and changes nothing within a filing. It is a correctness fix more than an
 improvement: the model still rarely finds the right company's filing.
+
+**BM25 and hybrid.** Keyword search is what finds the right filing: BM25 alone puts it
+in the top 5 for 47% of held-out questions, against 14% for vectors, because questions
+name the company and fiscal year and embeddings blur both. But BM25 ranks pages within a
+filing worse than vectors do, so on its own it lost on the tune split. Fusing the two
+keeps most of each strength and beat vectors on every tune metric, so hybrid is the
+default. Differences are against `prefixes`. Cost: building the BM25 index takes about
+4 s for 61k chunks at startup; queries add about 1 ms.
+
+Page-level recall across all filings is still only 0.13. Roughly, it is the chance of
+finding the right filing times the chance of ranking the right page within it, and both
+are well below 1. The next experiment is a cross-encoder reranker over the hybrid
+candidates, which targets the second factor.
 
 ## Development
 
