@@ -21,6 +21,7 @@ from rag_v1.bench.metrics import (
     reciprocal_rank,
 )
 from rag_v1.config import Settings
+from rag_v1.retrieval import build_retriever
 
 DATA_DIR = Path("data/financebench")
 RESULTS_DIR = Path("results")
@@ -28,19 +29,26 @@ DEPTH = 10
 
 
 # Each named configuration is one change from the baseline (or from an earlier winner).
+# "index" names the vector store it reads; configs that only change retrieval share one.
 CONFIGS: dict[str, dict] = {
-    "baseline": {"embed_prefixes": False},
-    "prefixes": {"embed_prefixes": True},
+    "baseline": {"index": "baseline", "retrieval": "vector", "settings": {"embed_prefixes": False}},
+    "prefixes": {"index": "prefixes", "retrieval": "vector", "settings": {"embed_prefixes": True}},
+    "bm25": {"index": "prefixes", "retrieval": "bm25", "settings": {"embed_prefixes": True}},
+    "hybrid": {"index": "prefixes", "retrieval": "hybrid", "settings": {"embed_prefixes": True}},
 }
 
 
 def bench_settings(name: str) -> Settings:
     if name not in CONFIGS:
         sys.exit(f"Unknown config '{name}'. Known: {', '.join(CONFIGS)}")
-    return replace(Settings(), chroma_path=str(DATA_DIR / f"chroma-{name}"), **CONFIGS[name])
+    config = CONFIGS[name]
+    return replace(
+        Settings(), chroma_path=str(DATA_DIR / f"chroma-{config['index']}"), **config["settings"]
+    )
 
 
 def index(name: str) -> None:
+    name = CONFIGS[name]["index"]
     from rag_v1.ingest import ingest_files, open_db
     from rag_v1.models import get_embeddings
 
@@ -77,19 +85,23 @@ def evaluate(name: str) -> dict:
         sys.exit(f"Index '{name}' is empty; run `rag-bench index` first.")
     questions = load_questions(DATA_DIR)
     split = split_by_company(questions)
+    retrieval = CONFIGS[name]["retrieval"]
+    start = time.perf_counter()
+    retriever = build_retriever(retrieval, db)
+    build_s = time.perf_counter() - start
 
     rows, latencies = [], []
     for q in questions:
         start = time.perf_counter()
-        results = db.similarity_search_with_score(q.question, k=DEPTH)
+        results = retriever.search(q.question, k=DEPTH)
         latencies.append((time.perf_counter() - start) * 1000)
-        retrieved = [(Path(d.metadata["source"]).stem, d.metadata["page"]) for d, _ in results]
+        retrieved = [(Path(d.metadata["source"]).stem, d.metadata["page"]) for d in results]
         page_hits = [doc == q.doc_name and page in q.evidence_pages for doc, page in retrieved]
         doc_hits = [doc == q.doc_name for doc, _ in retrieved]
         # Same query, restricted to the correct filing: isolates page ranking from doc finding.
         source = (DATA_DIR / "pdfs" / f"{q.doc_name}.pdf").as_posix()
-        in_doc = db.similarity_search_with_score(q.question, k=DEPTH, filter={"source": source})
-        in_doc_hits = [d.metadata["page"] in q.evidence_pages for d, _ in in_doc]
+        in_doc = retriever.search(q.question, k=DEPTH, source=source)
+        in_doc_hits = [d.metadata["page"] in q.evidence_pages for d in in_doc]
         rows.append(
             {
                 "id": q.id,
@@ -134,7 +146,8 @@ def evaluate(name: str) -> dict:
             "embed_prefixes": settings.embed_prefixes,
             "chunk_size": settings.chunk_size,
             "chunk_overlap": settings.chunk_overlap,
-            "retrieval": "vector (Chroma, default L2)",
+            "retrieval": retrieval,
+            "retriever_build_s": round(build_s, 2),
             "n_chunks": n_chunks,
         },
         "dataset": f"FinanceBench open-source, commit {COMMIT[:7]}",

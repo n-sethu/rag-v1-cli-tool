@@ -12,6 +12,7 @@ dependencies = [
     "langchain-ollama>=1.0",
     "pypdf[crypto]>=5.0",
     "pypdfium2>=4.30",
+    "bm25s>=0.3.17",
 ]
 
 [project.scripts]
