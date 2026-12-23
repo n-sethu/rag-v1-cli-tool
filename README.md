@@ -19,9 +19,11 @@ ollama pull nomic-embed-text
 ollama pull mistral
 ```
 
-## Usage
-
-Put PDFs in `pdf_data/` (git-ignored), then:
+Install with 
+```bash
+pip install -r requirements.txt
+```
+Update: I've found that uv works much faster than pip (parallel downloading in rust)
 
 ```bash
 uv run rag ingest                 # choose PDFs from pdf_data/ interactively
