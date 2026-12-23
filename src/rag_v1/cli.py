@@ -54,7 +54,12 @@ def cmd_query(args: argparse.Namespace, settings: Settings) -> int:
     from rag_v1.retrieval import build_retriever
 
     db = open_db(settings, get_embeddings(settings))
-    retriever = build_retriever(args.retrieval or settings.retrieval, db)
+    retriever = build_retriever(
+        args.retrieval or settings.retrieval,
+        db,
+        rerank_model=settings.rerank_model or None,
+        candidates=settings.rerank_candidates,
+    )
     result = answer(retriever, get_llm(settings), args.question, k=args.k or settings.top_k)
     print(f"Response: {result.text}\n\nSources:")
     for c in result.citations:

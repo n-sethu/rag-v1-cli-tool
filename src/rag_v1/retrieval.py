@@ -5,6 +5,7 @@ All of them take an optional `source` to restrict the search to one file.
 
 import logging
 import re
+from collections.abc import Callable
 from typing import Protocol
 
 import numpy as np
@@ -143,11 +144,58 @@ class HybridRetriever:
         return [by_id[key] for key in ranked]
 
 
-def build_retriever(kind: str, db: Chroma) -> Retriever:
+Scorer = Callable[[str, list[str]], list[float]]
+
+
+class CrossEncoderScorer:
+    """Scores (query, passage) pairs with a sentence-transformers cross-encoder.
+
+    Needs the optional extra: `uv sync --extra rerank`.
+    """
+
+    def __init__(self, model_name: str, device: str | None = None):
+        try:
+            from sentence_transformers import CrossEncoder
+        except ImportError as exc:
+            raise RuntimeError(
+                "Reranking needs the optional extra: run `uv sync --extra rerank`."
+            ) from exc
+        self.model = CrossEncoder(model_name, device=device)
+        self.device = str(self.model.device)
+
+    def __call__(self, query: str, passages: list[str]) -> list[float]:
+        if not passages:
+            return []
+        scores = self.model.predict([(query, p) for p in passages], batch_size=32)
+        return [float(x) for x in scores]
+
+
+class RerankRetriever:
+    """Takes `candidates` results from a first-stage retriever and reorders them."""
+
+    def __init__(self, base: Retriever, scorer: Scorer, candidates: int = 50):
+        self.base = base
+        self.scorer = scorer
+        self.candidates = candidates
+
+    def search(self, query: str, k: int, source: str | None = None) -> list[Document]:
+        docs = self.base.search(query, self.candidates, source)
+        scores = self.scorer(query, [d.page_content for d in docs])
+        order = sorted(range(len(docs)), key=lambda i: scores[i], reverse=True)
+        return [docs[i] for i in order[:k]]
+
+
+def build_retriever(
+    kind: str, db: Chroma, rerank_model: str | None = None, candidates: int = 50
+) -> Retriever:
     if kind == "vector":
-        return VectorRetriever(db)
-    if kind == "bm25":
-        return BM25Retriever.from_chroma(db)
-    if kind == "hybrid":
-        return HybridRetriever([VectorRetriever(db), BM25Retriever.from_chroma(db)])
-    raise ValueError(f"Unknown retrieval kind: {kind}")
+        base: Retriever = VectorRetriever(db)
+    elif kind == "bm25":
+        base = BM25Retriever.from_chroma(db)
+    elif kind == "hybrid":
+        base = HybridRetriever([VectorRetriever(db), BM25Retriever.from_chroma(db)])
+    else:
+        raise ValueError(f"Unknown retrieval kind: {kind}")
+    if rerank_model:
+        return RerankRetriever(base, CrossEncoderScorer(rerank_model), candidates)
+    return base

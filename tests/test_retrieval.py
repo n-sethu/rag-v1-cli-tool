@@ -53,3 +53,22 @@ def test_load_all_documents_pages_through_chroma(tmp_path, db, settings):
     ingest_file(db, write_pdf(tmp_path / "a.pdf", ["one", "two", "three"]), settings)
     docs = load_all_documents(db, batch=2)
     assert sorted(d.page_content for d in docs) == ["one", "three", "two"]
+
+
+def test_rerank_reorders_candidates_by_score_and_passes_source():
+    from rag_v1.retrieval import RerankRetriever
+
+    seen = {}
+
+    class Base:
+        def search(self, query, k, source=None):
+            seen["k"], seen["source"] = k, source
+            return DOCS
+
+    def scorer(query, passages):
+        return [len(p) for p in passages]  # longest passage wins
+
+    rr = RerankRetriever(Base(), scorer, candidates=20)
+    out = rr.search("q", k=2, source="x.pdf")
+    assert seen == {"k": 20, "source": "x.pdf"}
+    assert out == sorted(DOCS, key=lambda d: len(d.page_content), reverse=True)[:2]

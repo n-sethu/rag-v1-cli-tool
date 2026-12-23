@@ -46,6 +46,13 @@ Settings come from environment variables: `RAG_DATA_PATH` (default `pdf_data`),
 settings it was built with and refuses to open under different ones, since mixed vectors
 fail silently; rebuild with `rag ingest --reset --all`. Add `-v` for per-file loader logs.
 
+Optional reranking (adds PyTorch, about 800 MB):
+
+```bash
+uv sync --extra rerank
+RAG_RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2 uv run rag query "..."
+```
+
 ## How it works
 
 | Stage | Implementation |
@@ -55,6 +62,7 @@ fail silently; rebuild with `rag ingest --reset --all`. Add `-v` for per-file lo
 | Chunk IDs | hash of source, page, position and text; each chunk stores the file's SHA-256 |
 | Storage | Chroma, persisted to `chroma/` |
 | Retrieval | hybrid: vector search and BM25, merged by reciprocal rank fusion (top 50 of each) |
+| Reranking (optional) | cross-encoder over the top 50 hybrid results; off unless `RAG_RERANK_MODEL` is set |
 | Answering | top 6 chunks, passed to the LLM with a context-only prompt |
 
 Code is in [src/rag_v1/](src/rag_v1/). Models are passed in as arguments, so the tests
@@ -121,6 +129,8 @@ company-clustered bootstrap 95% interval; reproduce any row with
 | `prefixes`: nomic task prefixes | 0.076 (+0.025, 0.00 to +0.05) | 0.139 (+0.05, +0.01 to +0.09) | 0.392 (+0.01, −0.07 to +0.11) | 0 ms | Kept |
 | `bm25`: BM25 keyword search instead of vectors | 0.127 (+0.05, −0.02 to +0.11) | 0.468 (+0.33, +0.21 to +0.45) | 0.342 (−0.05, −0.24 to +0.11) | ~0 ms | Dropped (worse on tune) |
 | `hybrid`: vectors + BM25, reciprocal rank fusion | 0.127 (+0.05, 0.00 to +0.11) | 0.329 (+0.19, +0.08 to +0.32) | 0.468 (+0.08, −0.04 to +0.19) | +1 ms | Kept (default) |
+| `rerank-minilm`: MiniLM-L6 cross-encoder over top 50 hybrid | 0.241 (+0.11, +0.05 to +0.18) | 0.570 (+0.24, +0.08 to +0.43) | 0.519 (+0.05, −0.08 to +0.19) | +87 ms | Kept (optional extra) |
+| `rerank-bge`: bge-reranker-base over top 50 hybrid | 0.215 (+0.09, +0.02 to +0.18) | 0.570 (+0.24, +0.13 to +0.34) | 0.456 (−0.01, −0.12 to +0.10) | +563 ms | Dropped (worse than MiniLM on tune, 5× slower) |
 
 **Prefixes.** nomic-embed-text was trained to expect `search_query:` and
 `search_document:`, and neither the original code nor LangChain's Ollama wrapper adds
@@ -138,8 +148,18 @@ default. Differences are against `prefixes`. Cost: building the BM25 index takes
 
 Page-level recall across all filings is still only 0.13. Roughly, it is the chance of
 finding the right filing times the chance of ranking the right page within it, and both
-are well below 1. The next experiment is a cross-encoder reranker over the hybrid
-candidates, which targets the second factor.
+are well below 1.
+
+**Reranking.** Differences are against `hybrid`. A cross-encoder reads the question and
+each of the 50 candidate chunks together, rather than comparing two separate vectors.
+The small MiniLM-L6 model helps most at finding the right filing (top-5 rate up 0.24 on
+both splits). On held-out it nearly doubles page-level recall@5 (0.127 → 0.241), but on
+tune recall@5 barely moves (+0.01, CI −0.04 to +0.08) while recall@10 rises. The two
+splits disagree more than their size would suggest, so treat the held-out gain as an
+upper estimate. The larger bge-reranker-base was worse than MiniLM on tune and five
+times slower, so it was dropped. Because reranking costs about 90 ms per query and an
+extra 800 MB install, it is an opt-in extra rather than the default. Latency was
+measured on an Apple-silicon GPU (MPS); CPU-only machines will be slower.
 
 ## Development
 

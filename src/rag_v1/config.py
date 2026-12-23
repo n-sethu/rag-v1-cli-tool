@@ -20,6 +20,9 @@ class Settings:
     )
     # vector, bm25 or hybrid (reciprocal rank fusion of the two); see the README results.
     retrieval: str = field(default_factory=lambda: _env("RAG_RETRIEVAL", "hybrid"))
+    # Cross-encoder applied to the top `rerank_candidates`; empty means no reranking.
+    rerank_model: str = field(default_factory=lambda: _env("RAG_RERANK_MODEL", ""))
+    rerank_candidates: int = 50
     chunk_size: int = 800
     chunk_overlap: int = 80
     top_k: int = 6

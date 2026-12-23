@@ -35,6 +35,19 @@ CONFIGS: dict[str, dict] = {
     "prefixes": {"index": "prefixes", "retrieval": "vector", "settings": {"embed_prefixes": True}},
     "bm25": {"index": "prefixes", "retrieval": "bm25", "settings": {"embed_prefixes": True}},
     "hybrid": {"index": "prefixes", "retrieval": "hybrid", "settings": {"embed_prefixes": True}},
+    # Rerank the top 50 hybrid results with a cross-encoder (needs `--extra rerank`).
+    "rerank-minilm": {
+        "index": "prefixes",
+        "retrieval": "hybrid",
+        "rerank": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        "settings": {"embed_prefixes": True},
+    },
+    "rerank-bge": {
+        "index": "prefixes",
+        "retrieval": "hybrid",
+        "rerank": "BAAI/bge-reranker-base",
+        "settings": {"embed_prefixes": True},
+    },
 }
 
 
@@ -87,7 +100,8 @@ def evaluate(name: str) -> dict:
     split = split_by_company(questions)
     retrieval = CONFIGS[name]["retrieval"]
     start = time.perf_counter()
-    retriever = build_retriever(retrieval, db)
+    rerank = CONFIGS[name].get("rerank")
+    retriever = build_retriever(retrieval, db, rerank_model=rerank)
     build_s = time.perf_counter() - start
 
     rows, latencies = [], []
@@ -147,6 +161,8 @@ def evaluate(name: str) -> dict:
             "chunk_size": settings.chunk_size,
             "chunk_overlap": settings.chunk_overlap,
             "retrieval": retrieval,
+            "rerank_model": rerank,
+            "rerank_device": getattr(getattr(retriever, "scorer", None), "device", None),
             "retriever_build_s": round(build_s, 2),
             "n_chunks": n_chunks,
         },
