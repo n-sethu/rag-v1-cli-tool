@@ -55,6 +55,54 @@ Settings come from environment variables: `RAG_DATA_PATH` (default `pdf_data`),
 Code is in [src/rag_v1/](src/rag_v1/). Models are passed in as arguments, so the tests
 run with fake embeddings and a fake LLM and do not need Ollama.
 
+## Retrieval benchmark
+
+Retrieval is measured on the open-source subset of
+[FinanceBench](https://github.com/patronus-ai/financebench) (Islam et al., 2023): 150
+questions over 84 public company filings, each labelled with the page that holds the
+evidence. The dataset is CC BY-NC 4.0, so it is downloaded at a pinned commit and never
+committed here.
+
+```bash
+uv run rag-bench all   # download (160 MB), index (~20 min on an M-series Mac), evaluate
+```
+
+A question counts as a hit at k if any of the top k chunks comes from a labelled
+evidence page. Questions are split by company into **tune** (for choosing changes) and
+**held-out** (for reporting), so no company appears on both sides. With 16 companies per
+split the intervals are wide; differences inside them are not evidence of anything.
+
+### Baseline: nomic-embed-text, 800-character chunks, vector search
+
+**Search across all 84 filings**
+
+| Split | Questions | Recall@5 | Recall@10 | MRR@10 | Right filing in top 5 |
+| --- | --: | --: | --: | --: | --: |
+| tune | 71 | 0.03 (0.00–0.10) | 0.08 (0.03–0.17) | 0.02 (0.00–0.07) | 0.10 (0.02–0.19) |
+| held-out | 79 | 0.05 (0.00–0.10) | 0.05 (0.00–0.10) | 0.03 (0.00–0.06) | 0.09 (0.02–0.17) |
+
+**Search within the correct filing only**
+
+| Split | Questions | Recall@5 | Recall@10 | MRR@10 |
+| --- | --: | --: | --: | --: |
+| tune | 71 | 0.38 (0.28–0.49) | 0.46 (0.36–0.57) | 0.26 (0.19–0.34) |
+| held-out | 79 | 0.38 (0.24–0.50) | 0.52 (0.37–0.66) | 0.30 (0.18–0.41) |
+
+Brackets are 95% intervals from a bootstrap that resamples whole companies. Retrieval
+takes 19 ms at p50 and 26 ms at p95 per query over 61,349 chunks. Full per-question
+output is in [results/baseline.json](results/baseline.json).
+
+What this shows:
+
+- **Finding the right filing is the main failure.** Across all filings the right
+  document reaches the top 5 for only 9% of questions. "3M capital expenditure in
+  FY2018" returns PepsiCo cash-flow pages: the embedding matches the kind of table, not
+  the company or year.
+- **Within the right filing, page ranking is middling:** an evidence page is in the top
+  5 for 38% of questions.
+- **The plumbing is not the problem.** Using a question's own evidence text as the
+  query finds its page in the top 5 for 28 of 30 sampled questions.
+
 ## Development
 
 ```bash

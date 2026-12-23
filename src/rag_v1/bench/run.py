@@ -1,0 +1,203 @@
+"""`rag-bench`: download FinanceBench, index it, and score retrieval.
+
+uv run rag-bench all            # download + index + evaluate (the baseline table)
+uv run rag-bench download|index|evaluate
+"""
+
+import argparse
+import json
+import logging
+import statistics
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+from rag_v1.bench.financebench import COMMIT, download, load_questions, split_by_company
+from rag_v1.bench.metrics import cluster_bootstrap_ci, recall_at_k, reciprocal_rank
+from rag_v1.config import Settings
+
+DATA_DIR = Path("data/financebench")
+RESULTS_DIR = Path("results")
+DEPTH = 10
+
+
+def bench_settings(name: str) -> Settings:
+    return replace(Settings(), chroma_path=str(DATA_DIR / f"chroma-{name}"))
+
+
+def index(name: str) -> None:
+    from rag_v1.ingest import ingest_files, open_db
+    from rag_v1.models import get_embeddings
+
+    settings = bench_settings(name)
+    pdfs = sorted({DATA_DIR / "pdfs" / f"{q.doc_name}.pdf" for q in load_questions(DATA_DIR)})
+    db = open_db(settings, get_embeddings(settings))
+    start = time.perf_counter()
+    for i, pdf in enumerate(pdfs, 1):
+        [r] = ingest_files(db, [pdf], settings)
+        print(f"[{i}/{len(pdfs)}] {r.status:>9} {pdf.name} (+{r.added})", flush=True)
+        if r.status == "failed":
+            print(f"    {r.error}", file=sys.stderr)
+    print(f"Indexed in {time.perf_counter() - start:.0f}s; {db._collection.count()} chunks")
+
+
+def _model_digest(model: str) -> str | None:
+    try:
+        import ollama
+
+        want = model if ":" in model else f"{model}:latest"
+        return next((m.digest[:12] for m in ollama.list().models if m.model == want), None)
+    except Exception:
+        return None
+
+
+def evaluate(name: str) -> dict:
+    from rag_v1.ingest import open_db
+    from rag_v1.models import get_embeddings
+
+    settings = bench_settings(name)
+    db = open_db(settings, get_embeddings(settings))
+    n_chunks = db._collection.count()
+    if n_chunks == 0:
+        sys.exit(f"Index '{name}' is empty; run `rag-bench index` first.")
+    questions = load_questions(DATA_DIR)
+    split = split_by_company(questions)
+
+    rows, latencies = [], []
+    for q in questions:
+        start = time.perf_counter()
+        results = db.similarity_search_with_score(q.question, k=DEPTH)
+        latencies.append((time.perf_counter() - start) * 1000)
+        retrieved = [(Path(d.metadata["source"]).stem, d.metadata["page"]) for d, _ in results]
+        page_hits = [doc == q.doc_name and page in q.evidence_pages for doc, page in retrieved]
+        doc_hits = [doc == q.doc_name for doc, _ in retrieved]
+        # Same query, restricted to the correct filing: isolates page ranking from doc finding.
+        source = (DATA_DIR / "pdfs" / f"{q.doc_name}.pdf").as_posix()
+        in_doc = db.similarity_search_with_score(q.question, k=DEPTH, filter={"source": source})
+        in_doc_hits = [d.metadata["page"] in q.evidence_pages for d, _ in in_doc]
+        rows.append(
+            {
+                "id": q.id,
+                "company": q.company,
+                "split": split[q.company],
+                "question_type": q.question_type,
+                "recall@5": recall_at_k(page_hits, 5),
+                "recall@10": recall_at_k(page_hits, 10),
+                "mrr@10": reciprocal_rank(page_hits),
+                "doc_recall@5": recall_at_k(doc_hits, 5),
+                "in_doc_recall@5": recall_at_k(in_doc_hits, 5),
+                "in_doc_recall@10": recall_at_k(in_doc_hits, 10),
+                "in_doc_mrr@10": reciprocal_rank(in_doc_hits),
+                "retrieved": retrieved,
+            }
+        )
+
+    metrics = [
+        "recall@5",
+        "recall@10",
+        "mrr@10",
+        "doc_recall@5",
+        "in_doc_recall@5",
+        "in_doc_recall@10",
+        "in_doc_mrr@10",
+    ]
+    summary = {}
+    for subset in ["tune", "heldout", "all"]:
+        sub = [r for r in rows if subset == "all" or r["split"] == subset]
+        summary[subset] = {"n_questions": len(sub), "n_companies": len({r["company"] for r in sub})}
+        for m in metrics:
+            values = [r[m] for r in sub]
+            lo, hi = cluster_bootstrap_ci(values, [r["company"] for r in sub])
+            summary[subset][m] = {"mean": sum(values) / len(values), "ci95": [lo, hi]}
+
+    lat = sorted(latencies)
+    report = {
+        "config": name,
+        "settings": {
+            "embed_model": settings.embed_model,
+            "embed_model_digest": _model_digest(settings.embed_model),
+            "chunk_size": settings.chunk_size,
+            "chunk_overlap": settings.chunk_overlap,
+            "retrieval": "vector (Chroma, default L2)",
+            "n_chunks": n_chunks,
+        },
+        "dataset": f"FinanceBench open-source, commit {COMMIT[:7]}",
+        "summary": summary,
+        "latency_ms": {
+            "p50": statistics.median(lat),
+            "p95": lat[int(0.95 * (len(lat) - 1))],
+        },
+        "split": split,
+        "questions": rows,
+    }
+    RESULTS_DIR.mkdir(exist_ok=True)
+    (RESULTS_DIR / f"{name}.json").write_text(json.dumps(report, indent=1))
+    table = format_table(report)
+    (RESULTS_DIR / f"{name}.md").write_text(table)
+    print(table)
+    return report
+
+
+def format_table(report: dict) -> str:
+    def cell(m: dict) -> str:
+        return f"{m['mean']:.3f} ({m['ci95'][0]:.2f}–{m['ci95'][1]:.2f})"
+
+    def table(title: str, cols: list[tuple[str, str]]) -> list[str]:
+        out = [
+            f"**{title}**",
+            "",
+            "| Split | Questions | Companies | " + " | ".join(h for h, _ in cols) + " |",
+            "| --- | --: | --: |" + " --: |" * len(cols),
+        ]
+        for subset, s in report["summary"].items():
+            cells = " | ".join(cell(s[key]) for _, key in cols)
+            out.append(f"| {subset} | {s['n_questions']} | {s['n_companies']} | {cells} |")
+        return out + [""]
+
+    lat = report["latency_ms"]
+    lines = [f"### {report['config']}", ""]
+    lines += table(
+        "Search across all 84 filings",
+        [
+            ("Recall@5", "recall@5"),
+            ("Recall@10", "recall@10"),
+            ("MRR@10", "mrr@10"),
+            ("Right filing in top 5", "doc_recall@5"),
+        ],
+    )
+    lines += table(
+        "Search within the correct filing only",
+        [
+            ("Recall@5", "in_doc_recall@5"),
+            ("Recall@10", "in_doc_recall@10"),
+            ("MRR@10", "in_doc_mrr@10"),
+        ],
+    )
+    lines += [
+        f"Retrieval latency per query (all filings): p50 {lat['p50']:.0f} ms, "
+        f"p95 {lat['p95']:.0f} ms. {report['settings']['n_chunks']} chunks. "
+        "Brackets: 95% CI from a company-clustered bootstrap.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="rag-bench")
+    parser.add_argument("step", choices=["download", "index", "evaluate", "all"])
+    parser.add_argument("--name", default="baseline", help="Name of this configuration")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+
+    if args.step in ("download", "all"):
+        download(DATA_DIR)
+    if args.step in ("index", "all"):
+        index(args.name)
+    if args.step in ("evaluate", "all"):
+        evaluate(args.name)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
