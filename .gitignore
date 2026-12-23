@@ -1,5 +1,6 @@
 pdf_data/
 chroma/
+data/
 
 # Python
 __pycache__/

@@ -14,6 +14,10 @@ class Settings:
     data_path: str = field(default_factory=lambda: _env("RAG_DATA_PATH", "pdf_data"))
     embed_model: str = field(default_factory=lambda: _env("RAG_EMBED_MODEL", "nomic-embed-text"))
     llm_model: str = field(default_factory=lambda: _env("RAG_LLM_MODEL", "mistral"))
+    # nomic-embed-text was trained with task prefixes; see PrefixedEmbeddings.
+    embed_prefixes: bool = field(
+        default_factory=lambda: _env("RAG_EMBED_PREFIXES", "1").lower() in ("1", "true", "yes")
+    )
     chunk_size: int = 800
     chunk_overlap: int = 80
     top_k: int = 6

@@ -61,3 +61,18 @@ def test_failed_file_is_reported_not_raised(tmp_path: Path, db, settings):
     results = ingest_files(db, [bad, good], settings)
     assert [r.status for r in results] == ["failed", "added"]
     assert "Could not extract text" in results[0].error
+
+
+def test_open_db_refuses_mismatched_embedding_settings(tmp_path: Path, db, settings):
+    from dataclasses import replace
+
+    import pytest
+    from langchain_core.embeddings import DeterministicFakeEmbedding
+
+    from rag_v1.ingest import EmbeddingMismatchError, open_db
+
+    ingest_file(db, write_pdf(tmp_path / "a.pdf", ["text"]), settings)
+    other = replace(settings, embed_prefixes=not settings.embed_prefixes)
+    with pytest.raises(EmbeddingMismatchError, match="--reset"):
+        open_db(other, DeterministicFakeEmbedding(size=32))
+    open_db(settings, DeterministicFakeEmbedding(size=32))  # same settings still open

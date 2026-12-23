@@ -54,8 +54,37 @@ def assign_chunk_ids(chunks: list[Document]) -> list[Document]:
     return chunks
 
 
+class EmbeddingMismatchError(RuntimeError):
+    """The database was built with different embedding settings than the current ones."""
+
+
 def open_db(settings: Settings, embeddings: Embeddings) -> Chroma:
-    return Chroma(persist_directory=settings.chroma_path, embedding_function=embeddings)
+    """Open the store, refusing one whose vectors were made with other embedding settings.
+
+    Mixing vectors from different settings does not error by itself; it just makes
+    search quietly worse, so the settings are recorded on the collection and checked.
+    """
+    wanted = {"embed_model": settings.embed_model, "embed_prefixes": settings.embed_prefixes}
+    db = Chroma(
+        persist_directory=settings.chroma_path,
+        embedding_function=embeddings,
+        collection_metadata=wanted,
+    )
+    stored = db._collection.metadata or {}
+    # Collections from before this check have no record; they were built without prefixes.
+    found = {
+        "embed_model": stored.get("embed_model", settings.embed_model),
+        "embed_prefixes": stored.get("embed_prefixes", False),
+    }
+    if found != wanted:
+        if db._collection.count() > 0:
+            raise EmbeddingMismatchError(
+                f"The database at '{settings.chroma_path}' was built with {found}, but the "
+                f"current settings are {wanted}. Rebuild it with `rag ingest --reset --all`, "
+                "or set RAG_EMBED_MODEL / RAG_EMBED_PREFIXES to match."
+            )
+        db._collection.modify(metadata=wanted)
+    return db
 
 
 @dataclass
