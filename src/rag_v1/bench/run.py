@@ -14,7 +14,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from rag_v1.bench.financebench import COMMIT, download, load_questions, split_by_company
-from rag_v1.bench.metrics import cluster_bootstrap_ci, recall_at_k, reciprocal_rank
+from rag_v1.bench.metrics import (
+    cluster_bootstrap_ci,
+    paired_diff_ci,
+    recall_at_k,
+    reciprocal_rank,
+)
 from rag_v1.config import Settings
 
 DATA_DIR = Path("data/financebench")
@@ -22,8 +27,17 @@ RESULTS_DIR = Path("results")
 DEPTH = 10
 
 
+# Each named configuration is one change from the baseline (or from an earlier winner).
+CONFIGS: dict[str, dict] = {
+    "baseline": {"embed_prefixes": False},
+    "prefixes": {"embed_prefixes": True},
+}
+
+
 def bench_settings(name: str) -> Settings:
-    return replace(Settings(), chroma_path=str(DATA_DIR / f"chroma-{name}"))
+    if name not in CONFIGS:
+        sys.exit(f"Unknown config '{name}'. Known: {', '.join(CONFIGS)}")
+    return replace(Settings(), chroma_path=str(DATA_DIR / f"chroma-{name}"), **CONFIGS[name])
 
 
 def index(name: str) -> None:
@@ -117,6 +131,7 @@ def evaluate(name: str) -> dict:
         "settings": {
             "embed_model": settings.embed_model,
             "embed_model_digest": _model_digest(settings.embed_model),
+            "embed_prefixes": settings.embed_prefixes,
             "chunk_size": settings.chunk_size,
             "chunk_overlap": settings.chunk_overlap,
             "retrieval": "vector (Chroma, default L2)",
@@ -183,11 +198,42 @@ def format_table(report: dict) -> str:
     return "\n".join(lines)
 
 
+COMPARE_METRICS = ["recall@5", "recall@10", "mrr@10", "doc_recall@5", "in_doc_recall@5"]
+
+
+def compare(base: str, other: str, subset: str) -> str:
+    """Paired per-question difference between two evaluated configurations."""
+    a = json.loads((RESULTS_DIR / f"{base}.json").read_text())["questions"]
+    b = {r["id"]: r for r in json.loads((RESULTS_DIR / f"{other}.json").read_text())["questions"]}
+    rows = [r for r in a if subset == "all" or r["split"] == subset]
+    lines = [
+        f"**{other} vs {base}, {subset} ({len(rows)} questions)**",
+        "",
+        f"| Metric | {base} | {other} | Difference (95% CI) |",
+        "| --- | --: | --: | --: |",
+    ]
+    for m in COMPARE_METRICS:
+        xs = [r[m] for r in rows]
+        ys = [b[r["id"]][m] for r in rows]
+        diff, lo, hi = paired_diff_ci(xs, ys, [r["company"] for r in rows])
+        lines.append(
+            f"| {m} | {sum(xs) / len(xs):.3f} | {sum(ys) / len(ys):.3f} | "
+            f"{diff:+.3f} ({lo:+.2f} to {hi:+.2f}) |"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rag-bench")
-    parser.add_argument("step", choices=["download", "index", "evaluate", "all"])
-    parser.add_argument("--name", default="baseline", help="Name of this configuration")
+    parser.add_argument("step", choices=["download", "index", "evaluate", "all", "compare"])
+    parser.add_argument("--name", default="baseline", choices=list(CONFIGS))
+    parser.add_argument("--against", default="baseline", help="Config to compare --name with")
+    parser.add_argument("--split", default="tune", choices=["tune", "heldout", "all"])
     args = parser.parse_args(argv)
+
+    if args.step == "compare":
+        print(compare(args.against, args.name, args.split))
+        return 0
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
     if args.step in ("download", "all"):

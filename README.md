@@ -40,7 +40,10 @@ extractor can read is reported as `failed` and the command exits non-zero.
 
 Settings come from environment variables: `RAG_DATA_PATH` (default `pdf_data`),
 `RAG_CHROMA_PATH` (`chroma`), `RAG_EMBED_MODEL` (`nomic-embed-text`) and
-`RAG_LLM_MODEL` (`mistral`). Add `-v` for per-file loader logs.
+`RAG_LLM_MODEL` (`mistral`) and `RAG_EMBED_PREFIXES` (`1`: add nomic's
+`search_document:` / `search_query:` prefixes). The database records the embedding
+settings it was built with and refuses to open under different ones, since mixed vectors
+fail silently; rebuild with `rag ingest --reset --all`. Add `-v` for per-file loader logs.
 
 ## How it works
 
@@ -102,6 +105,24 @@ What this shows:
   5 for 38% of questions.
 - **The plumbing is not the problem.** Using a question's own evidence text as the
   query finds its page in the top 5 for 28 of 30 sampled questions.
+
+### Experiments
+
+One change at a time. Each is kept or dropped on the **tune** split; **held-out** is
+reported to check the decision. Differences are paired per question, with a
+company-clustered bootstrap 95% interval; reproduce any row with
+`uv run rag-bench all --name <config>` then `uv run rag-bench compare --name <config> --split heldout`.
+
+| Change | Recall@5, all filings (held-out) | Right filing in top 5 (held-out) | Recall@5, within filing (held-out) | Added p95 latency | Decision |
+| --- | --: | --: | --: | --: | --- |
+| Baseline | 0.051 | 0.089 | 0.380 | – | – |
+| `prefixes`: nomic task prefixes | 0.076 (+0.025, 0.00 to +0.05) | 0.139 (+0.05, +0.01 to +0.09) | 0.392 (+0.01, −0.07 to +0.11) | 0 ms | Kept (default) |
+
+**Prefixes.** nomic-embed-text was trained to expect `search_query:` and
+`search_document:`, and neither the original code nor LangChain's Ollama wrapper adds
+them. Adding them helps a little on both splits when searching all filings (tune recall@5
+0.028 → 0.070) and changes nothing within a filing. It is a correctness fix more than an
+improvement: the model still rarely finds the right company's filing.
 
 ## Development
 

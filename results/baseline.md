@@ -16,4 +16,4 @@
 | heldout | 79 | 16 | 0.380 (0.24–0.50) | 0.519 (0.37–0.66) | 0.304 (0.18–0.41) |
 | all | 150 | 32 | 0.380 (0.30–0.46) | 0.493 (0.40–0.58) | 0.285 (0.21–0.36) |
 
-Retrieval latency per query (all filings): p50 17 ms, p95 24 ms. 61349 chunks. Brackets: 95% CI from a company-clustered bootstrap.
+Retrieval latency per query (all filings): p50 17 ms, p95 23 ms. 61349 chunks. Brackets: 95% CI from a company-clustered bootstrap.

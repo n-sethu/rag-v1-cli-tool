@@ -43,3 +43,16 @@ def cluster_bootstrap_ci(
     lo = stats[int(alpha / 2 * n_resamples)]
     hi = stats[int((1 - alpha / 2) * n_resamples) - 1]
     return lo, hi
+
+
+def paired_diff_ci(
+    a: Sequence[float],
+    b: Sequence[float],
+    clusters: Sequence[str],
+    n_resamples: int = 2000,
+    seed: int = 0,
+) -> tuple[float, float, float]:
+    """Mean of (b - a) per question, with a company-clustered bootstrap 95% CI."""
+    diffs = [y - x for x, y in zip(a, b, strict=True)]
+    lo, hi = cluster_bootstrap_ci(diffs, clusters, n_resamples=n_resamples, seed=seed)
+    return sum(diffs) / len(diffs), lo, hi

@@ -3,6 +3,7 @@
  "settings": {
   "embed_model": "nomic-embed-text",
   "embed_model_digest": "0a109f422b47",
+  "embed_prefixes": false,
   "chunk_size": 800,
   "chunk_overlap": 80,
   "retrieval": "vector (Chroma, default L2)",
@@ -171,8 +172,8 @@
   }
  },
  "latency_ms": {
-  "p50": 17.26231199791073,
-  "p95": 23.62474999972619
+  "p50": 16.785333002189873,
+  "p95": 23.47654199547833
  },
  "split": {
   "Activision Blizzard": "heldout",

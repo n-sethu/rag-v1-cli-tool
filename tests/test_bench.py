@@ -48,3 +48,12 @@ def test_split_keeps_companies_whole_and_is_stable(tmp_path: Path):
     assert set(split) == set(companies)
     heldout = sum(split[q.company] == "heldout" for q in questions)
     assert 24 <= heldout <= 36
+
+
+def test_paired_diff():
+    from rag_v1.bench.metrics import paired_diff_ci
+
+    a = [0.0] * 10
+    b = [1.0] * 5 + [0.0] * 5
+    diff, lo, hi = paired_diff_ci(a, b, [f"c{i}" for i in range(10)])
+    assert diff == 0.5 and lo <= 0.5 <= hi
