@@ -1,77 +1,70 @@
 # rag-v1-cli-tool
 
-A Retrieval-Augmented Generation (RAG) CLI tool to build a Chroma vector database from selected PDFs and query it with an LLM (Ollama).  
-This tool lets you **interactively select which PDFs to ingest** to avoid large database bloat and maintain control.
+[![CI](https://github.com/n-sethu/rag-v1-cli-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/n-sethu/rag-v1-cli-tool/actions/workflows/ci.yml)
 
----
-
-## Features
-
-- Interactive PDF selection from `pdf_data/` folder — no bulk ingestion of all PDFs at once.  
-- Splits PDFs into manageable chunks with overlap to improve context.  
-- Stores chunk embeddings in Chroma vector database.  
-- Query the vector DB with natural language questions using the Ollama LLM.  
-- Simple CLI usage with reset option for the database.
-
----
+Ask questions about your own PDFs. The tool extracts text page by page, stores chunk
+embeddings in a local Chroma database and answers with a local Ollama model, citing the
+file and page each piece of context came from.
 
 ## Setup
 
-### 1. Clone the repository
+Needs [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com).
 
 ```bash
 git clone https://github.com/n-sethu/rag-v1-cli-tool.git
 cd rag-v1-cli-tool
+uv sync
+
+ollama pull nomic-embed-text
+ollama pull mistral
 ```
 
-### 2. Create and activate Python env
+## Usage
+
+Put PDFs in `pdf_data/` (git-ignored), then:
+
 ```bash
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+uv run rag ingest                 # choose PDFs from pdf_data/ interactively
+uv run rag ingest --all           # or ingest all of them
+uv run rag ingest path/to/a.pdf   # or name files directly
+uv run rag ingest --reset --all   # wipe the database first
+
+uv run rag query "What does the attention mechanism compute?"
 ```
-### 3. Install dependencies
-Create a requirements.txt with:
+
+Ingestion is idempotent. Re-running it on an unchanged file does nothing; on an edited
+file it replaces that file's chunks, so old text is never returned. A PDF that no
+extractor can read is reported as `failed` and the command exits non-zero.
+
+Settings come from environment variables: `RAG_DATA_PATH` (default `pdf_data`),
+`RAG_CHROMA_PATH` (`chroma`), `RAG_EMBED_MODEL` (`nomic-embed-text`) and
+`RAG_LLM_MODEL` (`mistral`). Add `-v` for per-file loader logs.
+
+## How it works
+
+| Stage | Implementation |
+| --- | --- |
+| Text extraction | `pypdf`, falling back to `pypdfium2`; each failure is logged with its reason |
+| Chunking | 800-character recursive splits with 80 characters of overlap |
+| Chunk IDs | hash of source, page, position and text; each chunk stores the file's SHA-256 |
+| Storage | Chroma, persisted to `chroma/` |
+| Answering | top 6 chunks by vector distance, passed to the LLM with a context-only prompt |
+
+Code is in [src/rag_v1/](src/rag_v1/). Models are passed in as arguments, so the tests
+run with fake embeddings and a fake LLM and do not need Ollama.
+
+## Development
+
 ```bash
-langchain
-langchain-community
-PyPDF2
-langchain-chroma
-ollama
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
 ```
 
-Install with 
-```bash
-pip install -r requirements.txt
-```
+## License
 
-Place any pdfs into a folder called /pdf_data 
-#### make sure to place this folder in .gitignore so large files are not tracked
-### Populate the vector database
-```bash
-python3 populate_database.py
-```
-- You will see a numbered list of PDFs inside pdf_data/.
-- Enter comma-separated indices of PDFs you want to ingest (e.g., 0,2).
-- The script will load, chunk, embed, and add only those PDFs to the Chroma vector database.
-- To clear the database before populating, use the --reset flag:
-```bash
-python3 populate_database.py --reset
-```
-Query the vector database
-```bash
-python3 query_data.py "Your natural language question here"
-```
+MIT. See [LICENSE.txt](LICENSE.txt).
 
-# Customization
-- Add custom PDF files and experiment with Ollama models. (You need ollama to run this, and I use Mistral (4.4 GB)
-  
-# License
-This project is open source and available under the MIT License.
+## Contact
 
----
-
-# Contact
-
-Feel free to reach out or connect if you'd like to collaborate or discuss the work:
-- GitHub: [@nikhil-sethu](https://github.com/nikhil-sethu/)
+- GitHub: [@n-sethu](https://github.com/n-sethu)
 - LinkedIn: [linkedin.com/in/nikhil-sethu/](https://linkedin.com/in/nikhil-sethu/)

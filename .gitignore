@@ -25,11 +25,14 @@ wheels/
 
 # Virtual environments
 venv/
+.venv/
 env/
 ENV/
 
 # IDE
 .vscode/
+.pytest_cache/
+.ruff_cache/
 .idea/
 *.swp
 *.swo
